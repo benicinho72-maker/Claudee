@@ -25,10 +25,16 @@ jobs:
           disable-animations: true
           script: |
             mkdir -p output
-            adb install /tmp/sticknodes.apk
+            adb install -g /tmp/sticknodes.apk
             adb shell monkey -p org.fortheloss.sticknodes -c android.intent.category.LAUNCHER 1
-            sleep 12
+            sleep 15
+            adb exec-out screencap -p > output/initial.png
+            adb shell input tap 320 197
+            sleep 5
             adb exec-out screencap -p > output/sticknodes.png
+            adb shell wm size > output/resolution.txt
+            adb shell uiautomator dump /sdcard/ui.xml || true
+            adb pull /sdcard/ui.xml output/ui.xml || true
             adb shell dumpsys activity activities > output/activity.txt
             adb logcat -d -t 1000 > output/logcat.txt
       - uses: actions/upload-artifact@v4
