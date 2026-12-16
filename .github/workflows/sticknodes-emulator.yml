@@ -1,11 +1,15 @@
-name: Stick Nodes emulator smoke test
-on: [push, workflow_dispatch]
+name: Stick Nodes interactive editor
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/sticknodes-emulator.yml'
 permissions:
-  contents: read
+  contents: write
 jobs:
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 22
     steps:
       - name: Enable KVM
         run: |
@@ -16,8 +20,9 @@ jobs:
         run: |
           curl -fL --retry 2 --max-time 120 'https://d.apkpure.net/b/APK/org.fortheloss.sticknodes?nc=arm64-v8a%2Carmeabi-v7a%2Cx86%2Cx86_64&sv=21&versionCode=157' -o /tmp/sticknodes.apk
           echo 'a2116cf4a07534b82f14d1a0babaab009e13a56d  /tmp/sticknodes.apk' | sha1sum -c -
-          unzip -l /tmp/sticknodes.apk | grep 'lib/x86_64/' | head
       - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
           api-level: 30
           arch: x86_64
@@ -28,17 +33,74 @@ jobs:
             adb install -g /tmp/sticknodes.apk
             adb shell monkey -p org.fortheloss.sticknodes -c android.intent.category.LAUNCHER 1
             sleep 15
-            adb exec-out screencap -p > output/initial.png
-            adb shell input tap 320 197
+            adb shell input tap 320 282
             sleep 5
-            adb exec-out screencap -p > output/sticknodes.png
-            adb shell wm size > output/resolution.txt
-            adb shell uiautomator dump /sdcard/ui.xml || true
-            adb pull /sdcard/ui.xml output/ui.xml || true
-            adb shell dumpsys activity activities > output/activity.txt
-            adb logcat -d -t 1000 > output/logcat.txt
+            python3 -u - <<'PY'
+            import urllib.request, urllib.error, json, os, time, subprocess, base64, pathlib, shlex
+            api='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'
+            token=os.environ['GH_TOKEN']
+            def request(path, data=None):
+                req=urllib.request.Request(api+path, data=json.dumps(data).encode() if data is not None else None, headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','User-Agent':'StickNodesEditorSession'}, method='PUT' if data is not None else 'GET')
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as resp: return json.load(resp)
+                except urllib.error.HTTPError as e:
+                    if e.code==404 and data is None: return None
+                    raise
+            def publish(path, content):
+                old=request(path)
+                data={'message':'Update emulator session '+path,'content':base64.b64encode(content).decode(),'branch':'main'}
+                if old: data['sha']=old['sha']
+                request(path,data)
+            def adb(*args):
+                return subprocess.check_output(['adb',*args],timeout=25)
+            def snapshot():
+                pic=adb('exec-out','screencap','-p')
+                pathlib.Path('output/screen.png').write_bytes(pic)
+                publish('session/screen.png',pic)
+            def export():
+                found=adb('shell','find','/sdcard','-type','f','-iname','*.stknds').decode(errors='replace').splitlines()
+                found=[x.strip() for x in found if x.strip().lower().endswith('.stknds')]
+                publish('session/projects.txt','\n'.join(found).encode())
+                for i,p in enumerate(found[:15]):
+                    dest='output/project_'+str(i)+'.stknds'
+                    subprocess.run(['adb','pull',p,dest],check=True,timeout=30)
+                    publish('session/project_'+str(i)+'.stknds',pathlib.Path(dest).read_bytes())
+            snapshot()
+            publish('session/status.txt',b'Connected: ready for tap, swipe, key, text, sleep, export, stop.\n')
+            seen=None
+            deadline=time.monotonic()+16*60
+            while time.monotonic()<deadline:
+                try:
+                    cmd=request('session/commands.txt')
+                    if cmd and cmd['sha']!=seen:
+                        seen=cmd['sha']
+                        lines=base64.b64decode(cmd['content']).decode().splitlines()
+                        log=[]
+                        stop=False
+                        for line in lines[:180]:
+                            a=shlex.split(line,comments=True)
+                            if not a: continue
+                            op,*v=a
+                            try:
+                                if op=='tap' and len(v)==2: adb('shell','input','tap',*map(str,map(int,v)))
+                                elif op=='swipe' and len(v)==5: adb('shell','input','swipe',*map(str,map(int,v)))
+                                elif op=='key' and len(v)==1: adb('shell','input','keyevent',str(int(v[0])))
+                                elif op=='text' and len(v)==1 and v[0].replace('_','').replace('-','').isalnum(): adb('shell','input','text',v[0])
+                                elif op=='sleep' and len(v)==1: time.sleep(max(0,min(8,float(v[0]))))
+                                elif op=='export': export()
+                                elif op=='stop': stop=True
+                                elif op=='screen': snapshot()
+                                else: log.append('ignored: '+line); continue
+                                log.append('ok: '+line)
+                            except Exception as e: log.append('error: '+line+' '+str(e))
+                        snapshot()
+                        publish('session/status.txt',('Processed '+seen+'\n'+'\n'.join(log)).encode())
+                        if stop: break
+                except Exception as e: print('session:',e,flush=True)
+                time.sleep(3)
+            PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sticknodes-smoke-test
+          name: sticknodes-session
           path: output/
