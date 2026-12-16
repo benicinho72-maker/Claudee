@@ -1,0 +1,38 @@
+name: Stick Nodes emulator smoke test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Download and verify free Stick Nodes APK
+        run: |
+          curl -fL --retry 2 --max-time 120 'https://d.apkpure.net/b/APK/org.fortheloss.sticknodes?nc=arm64-v8a%2Carmeabi-v7a%2Cx86%2Cx86_64&sv=21&versionCode=157' -o /tmp/sticknodes.apk
+          echo 'a2116cf4a07534b82f14d1a0babaab009e13a56d  /tmp/sticknodes.apk' | sha1sum -c -
+          unzip -l /tmp/sticknodes.apk | grep 'lib/x86_64/' | head
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            mkdir -p output
+            adb install /tmp/sticknodes.apk
+            adb shell monkey -p org.fortheloss.sticknodes -c android.intent.category.LAUNCHER 1
+            sleep 12
+            adb exec-out screencap -p > output/sticknodes.png
+            adb shell dumpsys activity activities > output/activity.txt
+            adb logcat -d -t 1000 > output/logcat.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sticknodes-smoke-test
+          path: output/
